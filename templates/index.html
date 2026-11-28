@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MM Deals — Межбанковские сделки</title>
+<link rel="stylesheet" href="/static/app.css">
+<script defer src="/static/app.js"></script>
+</head>
+<body>
+<aside class="sidebar">
+<a class="brand" href="#deals"><span class="brand-icon" aria-hidden="true">▥</span> MM Deals</a>
+<nav aria-label="Основная навигация"><a href="#deals" data-nav="deals">Сделки</a><a href="#directories" data-nav="directories">Справочники</a><a href="#operations" data-nav="operations">Операции</a></nav>
+<div class="profile"><strong id="profile-name"></strong><small id="profile-role"></small><button id="logout" class="button" data-action="logout" hidden>Выйти</button><small>Учебный проект · PostgreSQL</small></div>
+</aside>
+<main id="app"></main>
+<dialog id="modal" aria-labelledby="modal-title"></dialog>
+<div id="toast" role="status" aria-live="polite"></div>
+</body></html>
