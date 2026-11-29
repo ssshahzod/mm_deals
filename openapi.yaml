@@ -1,0 +1,1329 @@
+openapi: 3.1.0
+info:
+  title: MM Deals API
+  version: 1.0.0
+  description: |-
+    Контракт текущего Flask-бэкенда MM Deals, сверенный с кодом 29.11.2026.
+
+    Авторизация: cookie session, не Bearer/JWT. Получите GET /auth/session, сохраните cookie и csrf; затем POST /auth/login с X-CSRF-Token. После входа используйте новую cookie и новый csrf. Все изменения требуют активную сессию и CSRF, включая logout. Login требует анонимную сессию и CSRF, но не предварительный вход.
+
+    ID справочников в ответе Reference — строки, в запросах сделки — целые числа. Deal.id и Payment.id — публичные номера. Денежные значения в ответах — десятичные строки; в запросах предпочтительны строки. Отсутствующие даты в ответах — пустые строки, а не null. Дата/время генерируются сервером; проверки календарной даты используют date.today() среды сервера.
+
+    Все изменения существующей сделки требуют version. HTTP 409 означает, что нужно перечитать карточку и пересмотреть действие, а не автоматически перезаписывать данные. Транзакция включает бизнес-изменение и аудит. Request bodies могут содержать дополнительные поля: текущая реализация их игнорирует.
+
+    Внешних API НСИ, НОСТРО и отчетов, удаления, закрытия и пролонгации сделок в этой версии нет. CSV формируется фронтендом. Спецификация не объявляет будущие маршруты. Максимальный читаемый размер тела запроса — 64 KiB.
+
+    Swagger UI в другом origin не сможет самостоятельно установить HttpOnly cookie через Authorize; используйте cookie jar в Postman/curl либо документацию на том же origin. CORS в приложении не настроен.
+servers:
+- url: http://127.0.0.1:5000/api
+  description: Локальный Flask-сервер
+- url: /api
+  description: Тот же origin, что у приложения
+tags:
+- name: Auth
+  description: Сессия и вход
+- name: Data
+  description: Начальная выборка интерфейса
+- name: Deals
+  description: Карточки сделок
+- name: Payments
+  description: Платежные реквизиты
+- name: Workflow
+  description: Проверка и подтверждение тикетов
+- name: Directories
+  description: Локальные справочники
+security:
+- sessionCookie: []
+paths:
+  /auth/session:
+    get:
+      operationId: getSession
+      tags:
+      - Auth
+      summary: Получить пользователя и CSRF-токен
+      description: Доступно без входа. Создает анонимную cookie-сессию, если ее не было. Сохраните cookie и csrf
+        для POST /auth/login. Для неавторизованного/неактивного пользователя user=null.
+      responses:
+        '200':
+          description: Успешное выполнение.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Session'
+          headers:
+            Set-Cookie:
+              description: Flask session cookie (HttpOnly, SameSite=Lax; Secure при COOKIE_SECURE=true). Может обновляться
+                на других запросах. При logout удаляется.
+              schema:
+                type: string
+        '500':
+          $ref: '#/components/responses/ServerError'
+      security: []
+  /auth/login:
+    post:
+      operationId: login
+      tags:
+      - Auth
+      summary: Войти в систему
+      description: Сначала вызовите GET /auth/session. Отправьте полученную cookie session и X-CSRF-Token. После
+        успешного входа сервер обновляет cookie и токен. Пароли не передаются в URL.
+      responses:
+        '200':
+          description: Успешное выполнение.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LoginResult'
+          headers:
+            Set-Cookie:
+              description: Flask session cookie (HttpOnly, SameSite=Lax; Secure при COOKIE_SECURE=true). Может обновляться
+                на других запросах. При logout удаляется.
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/ServerError'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+            example:
+              username: dealer
+              password: your-configured-password
+      security:
+      - sessionCookie: []
+        csrfToken: []
+  /auth/logout:
+    post:
+      operationId: logout
+      tags:
+      - Auth
+      summary: Выйти из системы
+      description: Очищает cookie-сессию. Тело запроса не требуется и не читается. Для повторного входа получите
+        новую анонимную сессию через GET /auth/session.
+      responses:
+        '200':
+          description: Успешное выполнение.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Ok'
+          headers:
+            Set-Cookie:
+              description: Flask session cookie (HttpOnly, SameSite=Lax; Secure при COOKIE_SECURE=true). Может обновляться
+                на других запросах. При logout удаляется.
+              schema:
+                type: string
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/ServerError'
+      security:
+      - sessionCookie: []
+        csrfToken: []
+  /bootstrap:
+    get:
+      operationId: getBootstrap
+      tags:
+      - Data
+      summary: Получить данные интерфейса
+      description: Возвращает полную выборку. Query-параметров фильтрации, сортировки и пагинации нет; они выполняются
+        клиентом. Пользователи доступны только администратору, журнал ограничен ролью.
+      responses:
+        '200':
+          description: Успешное выполнение.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Bootstrap'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '500':
+          $ref: '#/components/responses/ServerError'
+  /deals:
+    post:
+      operationId: createDeal
+      tags:
+      - Deals
+      summary: Создать черновик сделки
+      description: Только дилер. Автор берется из сессии. Используются активные справочные значения; сумма, ставка
+        и даты проверяются сервером. Сохранение сделки и аудита атомарно.
+      responses:
+        '201':
+          description: Успешное выполнение.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Deal'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '500':
+          $ref: '#/components/responses/ServerError'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DealCreate'
+            example:
+              counterpartyId: 1
+              typeId: 1
+              directionId: 1
+              currencyId: 1
+              amount: '500000000.01'
+              rate: '12.123456'
+              start: '2026-11-29'
+              end: '2026-12-29'
+      security:
+      - sessionCookie: []
+        csrfToken: []
+      x-required-role: dealer
+  /deals/{number}:
+    parameters:
+    - name: number
+      in: path
+      required: true
+      description: Публичный Deal.id; например SD-000184. Не внутренний числовой ID.
+      schema:
+        type: string
+        minLength: 1
+      example: SD-000184
+    get:
+      operationId: getDeal
+      tags:
+      - Deals
+      summary: Получить карточку сделки
+      description: Доступно всем активным пользователям, независимо от авторства сделки.
+      responses:
+        '200':
+          description: Успешное выполнение.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Deal'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+    put:
+      operationId: updateDeal
+      tags:
+      - Deals
+      summary: Изменить собственный черновик
+      description: 'Только создатель с ролью dealer. Допустимые исходные статусы: Черновик и Внимание. Все обязательные
+        бизнес-поля передаются заново. При наличии платежей валюта не меняется. Версия должна совпадать; иначе 409.
+        После изменения существующий тикет требует повторной проверки.'
+      responses:
+        '200':
+          description: Успешное выполнение.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Deal'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DealUpdate'
+            example:
+              counterpartyId: 1
+              typeId: 1
+              directionId: 1
+              currencyId: 1
+              amount: '500000000.01'
+              rate: '12.123456'
+              start: '2026-11-29'
+              end: '2026-12-29'
+              version: 1
+      security:
+      - sessionCookie: []
+        csrfToken: []
+      x-required-role: dealer
+  /deals/{number}/payments:
+    parameters:
+    - name: number
+      in: path
+      required: true
+      description: Публичный Deal.id; например SD-000184. Не внутренний числовой ID.
+      schema:
+        type: string
+        minLength: 1
+      example: SD-000184
+    post:
+      operationId: createPayment
+      tags:
+      - Payments
+      summary: Добавить платеж к сделке
+      description: 'Только создатель-дилер, пока сделка в статусе Черновик/Внимание. Проверяются версия, счет и
+        дата. Валюта наследуется от сделки, статус платежа — Черновик. Версия сделки увеличивается: после ответа
+        перечитайте GET /deals/{number}, прежде чем выполнить следующую операцию. В ответе возвращается платеж,
+        а не новая версия сделки. НОСТРО не вызывается.'
+      responses:
+        '201':
+          description: Успешное выполнение.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Payment'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PaymentCreate'
+            example:
+              version: 1
+              date: '2026-11-29'
+              amount: '100.01'
+              account: '30111810300000000123'
+              direction: Исходящий
+      security:
+      - sessionCookie: []
+        csrfToken: []
+      x-required-role: dealer
+  /deals/{number}/submit:
+    parameters:
+    - name: number
+      in: path
+      required: true
+      description: Публичный Deal.id; например SD-000184. Не внутренний числовой ID.
+      schema:
+        type: string
+        minLength: 1
+      example: SD-000184
+    post:
+      operationId: submitDeal
+      tags:
+      - Workflow
+      summary: Передать сделку на проверку
+      description: Только создатель-дилер; исходный статус Черновик/Внимание. Требуется хотя бы один платеж, активные
+        справочные записи и неистекшая дата окончания. Создается или переиспользуется тикет со снимком данных, сбрасываются
+        проверяющий и предыдущий результат, сделка становится На проверке. Снимок хранится на сервере; отдельного
+        HTTP API тикетов нет.
+      responses:
+        '200':
+          description: Успешное выполнение.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Deal'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VersionRequest'
+            example:
+              version: 2
+      security:
+      - sessionCookie: []
+        csrfToken: []
+      x-required-role: dealer
+  /deals/{number}/approve:
+    parameters:
+    - name: number
+      in: path
+      required: true
+      description: Публичный Deal.id; например SD-000184. Не внутренний числовой ID.
+      schema:
+        type: string
+        minLength: 1
+      example: SD-000184
+    post:
+      operationId: approveDeal
+      tags:
+      - Workflow
+      summary: Подтвердить тикет
+      description: Только middle; собственную сделку подтверждать нельзя даже после смены роли. Сделка должна быть
+        На проверке, тикет — На согласовании. Повторно проверяются активность справочников и срок. Статус сделки
+        становится Активна, тикета — Подтвержден; дата регистрации назначается текущей серверной датой, сохраняются
+        подписавший и время. Это учет решения, не криптографическая ЭП.
+      responses:
+        '200':
+          description: Успешное выполнение.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Deal'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VersionRequest'
+            example:
+              version: 3
+      security:
+      - sessionCookie: []
+        csrfToken: []
+      x-required-role: middle
+  /deals/{number}/reject:
+    parameters:
+    - name: number
+      in: path
+      required: true
+      description: Публичный Deal.id; например SD-000184. Не внутренний числовой ID.
+      schema:
+        type: string
+        minLength: 1
+      example: SD-000184
+    post:
+      operationId: rejectDeal
+      tags:
+      - Workflow
+      summary: Вернуть сделку на доработку
+      description: Только middle, не автор сделки. Сделка должна ожидать проверки. Причина обязательна. Статус сделки
+        становится Внимание, тикета — Отклонен; проверяющий и причина сохраняются. После исправления дилер должен
+        снова вызвать submit.
+      responses:
+        '200':
+          description: Успешное выполнение.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Deal'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RejectRequest'
+            example:
+              version: 3
+              reason: Уточните процентную ставку.
+      security:
+      - sessionCookie: []
+        csrfToken: []
+      x-required-role: middle
+  /directories/{kind}:
+    parameters:
+    - name: kind
+      in: path
+      required: true
+      description: 'Изменяемый справочник. users не поддерживается: управление учетными записями через CLI.'
+      schema:
+        type: string
+        enum:
+        - counterparties
+        - types
+        - directions
+        - currencies
+    post:
+      operationId: createReference
+      tags:
+      - Directories
+      summary: Создать справочную запись
+      description: 'Только admin. Имена и коды уникальны в пределах справочника. Общие справочники пока локальные:
+        синхронизация с НСИ не реализована.'
+      responses:
+        '201':
+          description: Успешное выполнение.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Reference'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReferenceWrite'
+            example:
+              name: Банк Пример
+              code: '1234567890'
+              type: Кредитная организация
+              status: Активен
+      security:
+      - sessionCookie: []
+        csrfToken: []
+      x-required-role: admin
+  /directories/{kind}/{record_id}:
+    parameters:
+    - name: kind
+      in: path
+      required: true
+      description: 'Изменяемый справочник. users не поддерживается: управление учетными записями через CLI.'
+      schema:
+        type: string
+        enum:
+        - counterparties
+        - types
+        - directions
+        - currencies
+    - name: record_id
+      in: path
+      required: true
+      description: Числовой ID записи из Reference.id.
+      schema:
+        type: integer
+        minimum: 1
+    put:
+      operationId: updateReference
+      tags:
+      - Directories
+      summary: Изменить справочную запись
+      description: Только admin. Передаются все пять обязательных полей. Архивирование выполняется изменением status;
+        HTTP DELETE отсутствует. Версионирование справочных записей не реализовано.
+      responses:
+        '200':
+          description: Успешное выполнение.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Reference'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '413':
+          $ref: '#/components/responses/TooLarge'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/ServerError'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReferenceWrite'
+            example:
+              name: Банк Пример
+              code: '1234567890'
+              type: Кредитная организация
+              status: Активен
+      security:
+      - sessionCookie: []
+        csrfToken: []
+      x-required-role: admin
+components:
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: session
+      description: Подписанная Flask cookie. Для login достаточно анонимной сессии из GET /auth/session; для остальных
+        защищенных операций нужен активный пользователь.
+    csrfToken:
+      type: apiKey
+      in: header
+      name: X-CSRF-Token
+      description: Токен из /auth/session или последнего успешного /auth/login. Передается вместе с соответствующей
+        cookie.
+  schemas:
+    Error:
+      type: object
+      properties:
+        error:
+          type: string
+          description: Сообщение для пользователя.
+        fields:
+          type: object
+          additionalProperties:
+            type: string
+          description: Ошибки по полям. Может отсутствовать или быть пустым объектом.
+      required:
+      - error
+    User:
+      type: object
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        username:
+          type: string
+        name:
+          type: string
+        role:
+          type: string
+          enum:
+          - dealer
+          - middle
+          - admin
+      required:
+      - id
+      - username
+      - name
+      - role
+    Session:
+      type: object
+      properties:
+        user:
+          anyOf:
+          - $ref: '#/components/schemas/User'
+          - type: 'null'
+        csrf:
+          type: string
+          description: Токен для заголовка X-CSRF-Token; связан с cookie текущей сессии.
+      required:
+      - user
+      - csrf
+    LoginResult:
+      type: object
+      properties:
+        user:
+          $ref: '#/components/schemas/User'
+        csrf:
+          type: string
+          description: Новый CSRF-токен. После входа замените ранее полученный токен.
+      required:
+      - user
+      - csrf
+    LoginRequest:
+      type: object
+      properties:
+        username:
+          type: string
+          minLength: 1
+          maxLength: 80
+        password:
+          type: string
+          minLength: 1
+          maxLength: 256
+          writeOnly: true
+      required:
+      - username
+      - password
+      description: 'Пробелы по краям удаляются. Не существует HTTP-регистрации: учетные записи создаются через CLI.'
+    Ok:
+      type: object
+      properties:
+        ok:
+          const: true
+      required:
+      - ok
+    Reference:
+      type: object
+      properties:
+        id:
+          type: string
+          description: Числовой ID в строковом представлении.
+          pattern: ^\d+$
+        name:
+          type: string
+        code:
+          type: string
+          description: ИНН для контрагента, код валюты/типа/направления; логин для пользователя.
+        type:
+          type: string
+          description: Категория справочной записи; для пользователя — название роли.
+        status:
+          type: string
+          enum:
+          - Активен
+          - Архивный
+          - На проверке
+        updated:
+          type: string
+          format: date
+      required:
+      - id
+      - name
+      - code
+      - type
+      - status
+      - updated
+    ReferenceWrite:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        code:
+          type: string
+          description: Для counterparties — 10 или 12 цифр ИНН; для currencies — 3 заглавные латинские буквы. Код
+            и имя уникальны в пределах таблицы.
+          minLength: 1
+          maxLength: 80
+        type:
+          type: string
+          minLength: 1
+          maxLength: 100
+        status:
+          type: string
+          enum:
+          - Активен
+          - Архивный
+          - На проверке
+      required:
+      - name
+      - code
+      - type
+      - status
+      description: Все поля обязательны для POST и PUT. Строковые поля нормализуются удалением пробелов по краям.
+        Дата обновления назначается сервером.
+    Payment:
+      type: object
+      properties:
+        id:
+          type: string
+          description: Публичный номер платежа, не числовой PK.
+          examples:
+          - PMT-4E91A3B7C205
+        date:
+          type: string
+          format: date
+        amount:
+          type: string
+          description: Decimal из NUMERIC(20,2).
+          examples:
+          - '100.01'
+        currency:
+          type: string
+          examples:
+          - RUB
+        account:
+          type: string
+          pattern: ^[0-9]{20}$
+        direction:
+          type: string
+          enum:
+          - Входящий
+          - Исходящий
+        status:
+          type: string
+          description: Новый платеж получает статус Черновик. Отправка в НОСТРО пока не реализована.
+          examples:
+          - Черновик
+      required:
+      - id
+      - date
+      - amount
+      - currency
+      - account
+      - direction
+      - status
+    VersionRequest:
+      type: object
+      properties:
+        version:
+          type: integer
+          minimum: 1
+      required:
+      - version
+      description: Текущая версия из Deal. Отсутствующая, нецелочисленная или устаревшая версия приводит к HTTP
+        409.
+    RejectRequest:
+      type: object
+      properties:
+        version:
+          type: integer
+          minimum: 1
+        reason:
+          type: string
+          description: Непустая причина после удаления пробелов по краям.
+          minLength: 1
+          maxLength: 500
+      required:
+      - version
+      - reason
+    PaymentCreate:
+      type: object
+      properties:
+        version:
+          type: integer
+          minimum: 1
+        date:
+          type: string
+          format: date
+          description: Не раньше даты заключения сделки.
+        amount:
+          description: 'Сумма > 0 и < 10^18, не более 2 значащих десятичных знаков после запятой. Рекомендуется
+            десятичная строка: JSON number также принимается, но клиент может потерять точность. Нефинитные значения
+            запрещены.'
+          anyOf:
+          - type: string
+            examples:
+            - '500000000.01'
+          - type: number
+            exclusiveMinimum: 0
+            exclusiveMaximum: 1000000000000000000
+            multipleOf: 0.01
+        account:
+          type: string
+          pattern: ^[0-9]{20}$
+        direction:
+          type: string
+          enum:
+          - Входящий
+          - Исходящий
+      required:
+      - version
+      - date
+      - amount
+      - account
+      - direction
+      description: Валюта наследуется от сделки. ID и статус назначаются сервером.
+    DealCreate:
+      type: object
+      properties:
+        counterpartyId:
+          type: integer
+          minimum: 1
+          description: Активный контрагент из directories.counterparties.
+        typeId:
+          type: integer
+          minimum: 1
+          description: Активный тип из directories.types.
+        directionId:
+          type: integer
+          minimum: 1
+          description: Активное направление из directories.directions.
+        currencyId:
+          type: integer
+          minimum: 1
+          description: Активная валюта из directories.currencies. Нельзя изменить валюту при наличии платежей.
+        amount:
+          description: 'Сумма > 0 и < 10^18, не более 2 значащих десятичных знаков после запятой. Рекомендуется
+            десятичная строка: JSON number также принимается, но клиент может потерять точность. Нефинитные значения
+            запрещены.'
+          anyOf:
+          - type: string
+            examples:
+            - '500000000.01'
+          - type: number
+            exclusiveMinimum: 0
+            exclusiveMaximum: 1000000000000000000
+            multipleOf: 0.01
+        rate:
+          description: 'Ставка в процентах годовых: 0 <= rate < 1000, до 6 знаков после запятой. Рекомендуется десятичная
+            строка. Нефинитные значения запрещены.'
+          anyOf:
+          - type: string
+            examples:
+            - '12.123456'
+          - type: number
+            minimum: 0
+            exclusiveMaximum: 1000
+            multipleOf: 1.0e-06
+        start:
+          type: string
+          format: date
+          description: Дата заключения, не позже текущей серверной даты и не позже существующих платежей.
+        end:
+          anyOf:
+          - type: string
+            format: date
+          - const: ''
+          - type: 'null'
+          description: Ожидаемая дата закрытия. Не раньше start и зарегистрированной даты. При пропуске, null или
+            пустой строке очищается.
+        registered:
+          oneOf:
+          - type: string
+            format: date
+          - const: ''
+          description: Клиент не назначает дату регистрации. Поле можно опустить, передать пустую строку либо текущую
+            дату из Deal. Иное значение, включая null, отклоняется. Дата назначается при approve.
+      required:
+      - counterpartyId
+      - typeId
+      - directionId
+      - currencyId
+      - amount
+      - rate
+      - start
+      description: Создает черновик. Автор, статус, номер и версия назначаются сервером. Неизвестные поля игнорируются.
+    DealUpdate:
+      type: object
+      properties:
+        counterpartyId:
+          type: integer
+          minimum: 1
+          description: Активный контрагент из directories.counterparties.
+        typeId:
+          type: integer
+          minimum: 1
+          description: Активный тип из directories.types.
+        directionId:
+          type: integer
+          minimum: 1
+          description: Активное направление из directories.directions.
+        currencyId:
+          type: integer
+          minimum: 1
+          description: Активная валюта из directories.currencies. Нельзя изменить валюту при наличии платежей.
+        amount:
+          description: 'Сумма > 0 и < 10^18, не более 2 значащих десятичных знаков после запятой. Рекомендуется
+            десятичная строка: JSON number также принимается, но клиент может потерять точность. Нефинитные значения
+            запрещены.'
+          anyOf:
+          - type: string
+            examples:
+            - '500000000.01'
+          - type: number
+            exclusiveMinimum: 0
+            exclusiveMaximum: 1000000000000000000
+            multipleOf: 0.01
+        rate:
+          description: 'Ставка в процентах годовых: 0 <= rate < 1000, до 6 знаков после запятой. Рекомендуется десятичная
+            строка. Нефинитные значения запрещены.'
+          anyOf:
+          - type: string
+            examples:
+            - '12.123456'
+          - type: number
+            minimum: 0
+            exclusiveMaximum: 1000
+            multipleOf: 1.0e-06
+        start:
+          type: string
+          format: date
+          description: Дата заключения, не позже текущей серверной даты и не позже существующих платежей.
+        end:
+          anyOf:
+          - type: string
+            format: date
+          - const: ''
+          - type: 'null'
+          description: Ожидаемая дата закрытия. Не раньше start и зарегистрированной даты. При пропуске, null или
+            пустой строке очищается.
+        registered:
+          oneOf:
+          - type: string
+            format: date
+          - const: ''
+          description: Клиент не назначает дату регистрации. Поле можно опустить, передать пустую строку либо текущую
+            дату из Deal. Иное значение, включая null, отклоняется. Дата назначается при approve.
+        version:
+          type: integer
+          minimum: 1
+      required:
+      - counterpartyId
+      - typeId
+      - directionId
+      - currencyId
+      - amount
+      - rate
+      - start
+      - version
+      description: Полное обновление бизнес-полей, не PATCH. Допустимо только владельцу-дилеру для Черновик/Внимание.
+        Статус становится Черновик; существующий тикет — Требует проверки.
+    Deal:
+      type: object
+      properties:
+        id:
+          type: string
+          description: Публичный номер сделки для URL, не числовой PK.
+          examples:
+          - SD-000184
+        version:
+          type: integer
+          minimum: 1
+        creatorId:
+          type: integer
+          minimum: 1
+        creatorName:
+          type: string
+        verifierName:
+          type: string
+          description: Пустая строка, пока проверяющий не назначен.
+        counterpartyId:
+          type: integer
+          minimum: 1
+        typeId:
+          type: integer
+          minimum: 1
+        directionId:
+          type: integer
+          minimum: 1
+        currencyId:
+          type: integer
+          minimum: 1
+        name:
+          type: string
+          description: Наименование контрагента.
+        type:
+          type: string
+          description: Название типа сделки.
+        direction:
+          type: string
+          description: Название направления сделки.
+        currency:
+          type: string
+          examples:
+          - RUB
+        amount:
+          type: string
+          description: Десятичная строка NUMERIC(20,2).
+          examples:
+          - '500000000.01'
+        rate:
+          type: string
+          description: Десятичная строка NUMERIC(9,6), проценты годовых.
+          examples:
+          - '12.123456'
+        start:
+          type: string
+          format: date
+        registered:
+          oneOf:
+          - type: string
+            format: date
+          - const: ''
+          description: Дата YYYY-MM-DD или пустая строка, если значение отсутствует.
+        end:
+          oneOf:
+          - type: string
+            format: date
+          - const: ''
+          description: Дата YYYY-MM-DD или пустая строка, если значение отсутствует.
+        status:
+          type: string
+          enum:
+          - Черновик
+          - На проверке
+          - Внимание
+          - Активна
+          - Закрыта
+        ticket:
+          type: string
+          description: Номер тикета или пустая строка.
+        ticketDate:
+          oneOf:
+          - type: string
+            format: date-time
+          - const: ''
+        approval:
+          type: string
+          enum:
+          - ''
+          - На согласовании
+          - Подтвержден
+          - Отклонен
+          - Требует проверки
+        confirmed:
+          type: string
+          description: Отображаемый текст «ISO timestamp · имя пользователя» либо пустая строка. Это не поле формата
+            date-time.
+        rejectionReason:
+          type: string
+          description: Причина возврата или пустая строка.
+        payments:
+          type: array
+          items:
+            $ref: '#/components/schemas/Payment'
+      required:
+      - id
+      - version
+      - creatorId
+      - creatorName
+      - verifierName
+      - counterpartyId
+      - typeId
+      - directionId
+      - currencyId
+      - name
+      - type
+      - direction
+      - currency
+      - amount
+      - rate
+      - start
+      - registered
+      - end
+      - status
+      - ticket
+      - ticketDate
+      - approval
+      - confirmed
+      - rejectionReason
+      - payments
+    Operation:
+      type: object
+      properties:
+        id:
+          type: integer
+          minimum: 1
+        at:
+          type: string
+          format: date-time
+        user:
+          type: string
+          description: Имя пользователя.
+        type:
+          type: string
+          description: Название операции.
+        object:
+          type: string
+          description: Номер сделки либо идентификатор объекта, например USER-1, currencies:1.
+        description:
+          type: string
+        before:
+          type:
+          - object
+          - 'null'
+          additionalProperties: true
+          description: Снимок сделки, платежа или справочной записи; форма зависит от операции. null, если снимок
+            отсутствует.
+        after:
+          type:
+          - object
+          - 'null'
+          additionalProperties: true
+          description: Снимок сделки, платежа или справочной записи; форма зависит от операции. null, если снимок
+            отсутствует.
+      required:
+      - id
+      - at
+      - user
+      - type
+      - object
+      - description
+      - before
+      - after
+    Directories:
+      type: object
+      properties:
+        counterparties:
+          type: array
+          items:
+            $ref: '#/components/schemas/Reference'
+        types:
+          type: array
+          items:
+            $ref: '#/components/schemas/Reference'
+        directions:
+          type: array
+          items:
+            $ref: '#/components/schemas/Reference'
+        currencies:
+          type: array
+          items:
+            $ref: '#/components/schemas/Reference'
+        users:
+          type: array
+          items:
+            $ref: '#/components/schemas/Reference'
+      required:
+      - counterparties
+      - types
+      - directions
+      - currencies
+      - users
+      description: users содержит записи только для администратора; для остальных ролей — пустой массив.
+    Bootstrap:
+      type: object
+      properties:
+        deals:
+          type: array
+          items:
+            $ref: '#/components/schemas/Deal'
+        directories:
+          $ref: '#/components/schemas/Directories'
+        operations:
+          type: array
+          items:
+            $ref: '#/components/schemas/Operation'
+        user:
+          $ref: '#/components/schemas/User'
+      required:
+      - deals
+      - directories
+      - operations
+      - user
+      description: Все сделки и справочники. Дилер видит только свои операции; позиционер и администратор — все.
+        Сделки отсортированы по внутреннему ID, операции — по времени и ID по убыванию. Серверной пагинации и фильтров
+        пока нет.
+  responses:
+    BadRequest:
+      description: 'Некорректное JSON-тело: ожидается объект.'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: Ожидается JSON-объект.
+            fields: {}
+    Unauthorized:
+      description: Нужна активная сессия; при login — неверный логин/пароль или неактивный пользователь.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: Необходимо войти в систему.
+            fields: {}
+    Forbidden:
+      description: Недостаточно прав, неверный CSRF или запрещенная проверка собственной сделки. CSRF проверяется
+        до авторизации.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: Недостаточно прав.
+            fields: {}
+    NotFound:
+      description: Объект или поддерживаемый справочник не найден.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: Сделка не найдена.
+            fields: {}
+    Conflict:
+      description: Устаревшая/отсутствующая версия, недопустимое состояние либо конфликт уникальности/целостности.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: Сделка изменена другим пользователем. Обновите данные перед повторной попыткой.
+            fields: {}
+    TooLarge:
+      description: Тело запроса превышает лимит приложения 65536 байт.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: The data value transmitted exceeds the capacity limit.
+    ValidationError:
+      description: Нарушение формата полей или бизнес-правил.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: Счёт НОСТРО должен содержать 20 цифр.
+            fields:
+              account: Счёт НОСТРО должен содержать 20 цифр.
+    ServerError:
+      description: Внутренняя ошибка сервера.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+          example:
+            error: Ошибка сервера. Попробуйте позднее.
