@@ -221,3 +221,34 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# MM Deals: local configuration and credentials
+.env.*
+!.env.example
+!.env.*.example
+/secrets/
+*.key
+
+# IDE and OS files
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+*~
+*.swp
+*.swo
+
+# Local PostgreSQL data, database backups and generated exports
+/pgdata/
+/postgres-data/
+/backups/
+/exports/
+*.dump
+*.backup
+
+# Local runtime and browser test artifacts
+/logs/
+/tmp/
+/test-results/
+/playwright-report/
+/node_modules/
