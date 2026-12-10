@@ -5,7 +5,7 @@ from datetime import date, datetime
 from decimal import Decimal, InvalidOperation
 from functools import wraps
 
-from flask import Blueprint, g, jsonify, request, session
+from flask import Blueprint, current_app, g, jsonify, request, session
 from sqlalchemy import select
 from werkzeug.security import check_password_hash, generate_password_hash
 
@@ -269,6 +269,9 @@ def create_deal():
     deal = Deal(creator=g.user, status='Черновик')
     with db.session.no_autoflush:
         apply_deal(deal, data)
+    number_factory = current_app.config.get('DEAL_NUMBER_FACTORY')
+    if number_factory is not None:
+        deal.number = number_factory()
     db.session.add(deal)
     db.session.flush()
     result = deal_json(deal)
@@ -331,8 +334,6 @@ def create_payment(number):
 def submit_deal(number):
     deal = get_deal(number, payload())
     require_editable(deal)
-    if not deal.payments:
-        fail('Добавьте платежные реквизиты перед передачей на проверку.')
     for ref in (deal.counterparty, deal.currency, deal.deal_type, deal.direction):
         if ref.status != 'Активен':
             fail('Сделка содержит неактивные справочные значения.')
@@ -350,7 +351,7 @@ def submit_deal(number):
     deal.verifier = None
     db.session.flush()
     result = deal_json(deal)
-    audit('Передача на проверку', deal.number, f'Тикет {ticket.number} передан на проверку', deal, before, result)
+    audit('Передача на проверку', deal.number, f'Сделка передана на проверку. Тикет {ticket.number}', deal, before, result)
     db.session.commit()
     return jsonify(result)
 
@@ -380,7 +381,7 @@ def review_deal(number, action):
         ticket.signer = g.user
         ticket.confirmed_at = now()
         ticket.rejection_reason = ''
-        kind, description = 'Подтверждение тикета', f'Подтвержден тикет {ticket.number}'
+        kind, description = 'Подтверждение сделки', f'Сделка подтверждена. Тикет {ticket.number}'
     else:
         reason = text(data, 'reason', 500)
         deal.status = 'Внимание'

@@ -92,15 +92,17 @@ def test_auth_csrf_and_password_not_exposed(app):
     assert dealer.client.get('/api/bootstrap').status_code == 401
 
 
-def test_deal_payment_review_persists_and_audits(app):
+@pytest.mark.parametrize('with_payment', [False, True])
+def test_deal_review_persists_and_audits(app, with_payment):
     dealer = API(app)
     response = dealer.create()
     assert response.status_code == 201
     deal = response.json
     assert deal['amount'] == '500000000.01'
     assert deal['rate'] == '12.123456'
-    assert dealer.pay(deal).status_code == 201
-    deal = dealer.deal(deal['id'])
+    if with_payment:
+        assert dealer.pay(deal).status_code == 201
+        deal = dealer.deal(deal['id'])
     response = dealer.post('/deals/'+deal['id']+'/submit', {'version': deal['version']})
     assert response.status_code == 200
     deal = response.json
@@ -114,14 +116,16 @@ def test_deal_payment_review_persists_and_audits(app):
     assert middle.post('/deals/'+deal['id']+'/approve', {'version': response.json['version']}).status_code == 409
     # A new client/session reads persisted values from PostgreSQL.
     saved = API(app).deal(deal['id'])
-    assert saved['payments'][0]['amount'] == '100.01'
+    assert [payment['amount'] for payment in saved['payments']] == (['100.01'] if with_payment else [])
     assert saved['verifierName'] == 'middle'
     with app.app_context():
-        op = db.session.scalar(select(Operation).where(Operation.type == 'Подтверждение тикета'))
+        op = db.session.scalar(select(Operation).where(Operation.type == 'Подтверждение сделки'))
         assert op.before['status'] == 'На проверке'
         assert op.after['status'] == 'Активна'
         record = db.session.scalar(select(Deal))
-        assert record.ticket.snapshot['payments'][0]['account'] == '30111810300000000123'
+        assert [p['account'] for p in record.ticket.snapshot['payments']] == (
+            ['30111810300000000123'] if with_payment else []
+        )
 
 
 @pytest.mark.parametrize('changes,field', [({'amount': '0'}, 'amount'), ({'amount': 'NaN'}, 'amount'),
@@ -155,10 +159,9 @@ def test_roles_ownership_and_optimistic_version(app):
 def test_reject_edit_resubmit_and_freeze_pending(app):
     dealer, middle = API(app), API(app, 'middle')
     deal = dealer.create().json
-    assert dealer.post('/deals/'+deal['id']+'/submit', {'version': deal['version']}).status_code == 422
-    dealer.pay(deal)
-    deal = dealer.deal(deal['id'])
-    deal = dealer.post('/deals/'+deal['id']+'/submit', {'version': deal['version']}).json
+    result = dealer.post('/deals/'+deal['id']+'/submit', {'version': deal['version']})
+    assert result.status_code == 200
+    deal = result.json
     assert dealer.put('/deals/'+deal['id'], deal).status_code == 409
     assert dealer.pay(deal).status_code == 409
     assert middle.post('/deals/'+deal['id']+'/reject', {'version': deal['version'], 'reason': ' '}).status_code == 422
