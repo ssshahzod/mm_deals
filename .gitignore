@@ -252,3 +252,5 @@ Thumbs.db
 /test-results/
 /playwright-report/
 /node_modules/
+#my own
+docs/
